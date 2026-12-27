@@ -203,6 +203,31 @@ describe('countPartsFromGray end-to-end pipeline', () => {
     expect(res.count).toBeLessThanOrEqual(43);
   });
 
+  it('counts a dense wall-to-wall 200-part center pile without eroding center parts', () => {
+    const width = 600;
+    const height = 800;
+    const data = new Uint8Array(width * height);
+
+    // Uneven mat gradient (brighter top-left, darker bottom-right)
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        data[y * width + x] = Math.round(110 - (y / height) * 45 - (x / width) * 15);
+      }
+    }
+
+    // Dense 14x14 grid of 196 parts tightly packed in the center (covering >65% of center tiles!)
+    // Each part is 14x10 with only 4px gap so multiple consecutive 56px tiles are heavily packed
+    for (let row = 0; row < 14; row++) {
+      for (let col = 0; col < 14; col++) {
+        drawRect(data, width, 170 + col * 19, 260 + row * 16, 14, 10, 225);
+      }
+    }
+
+    const res = countPartsFromGray({ width, height, data }, { mode: 'dark-bg', sensitivity: 0 });
+    expect(res.count).toBeGreaterThanOrEqual(192);
+    expect(res.count).toBeLessThanOrEqual(200);
+  });
+
   it('returns 0 with a warning on an empty low-contrast frame', () => {
     const width = 200;
     const height = 150;

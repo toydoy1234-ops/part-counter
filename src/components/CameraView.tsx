@@ -145,7 +145,7 @@ export function CameraView({ mode, onModeChange, onCapture }: Props) {
               height: `${GUIDE_ROI.height * 100}%`,
             }}
           >
-            <span>부품이 모두 이 안에 들어오게 찍어주세요</span>
+            <span>부품이 모두 이 안에 들어오게 찍어주세요 · v6</span>
           </div>
         </div>
       )}

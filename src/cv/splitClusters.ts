@@ -79,19 +79,6 @@ export function estimateSinglePartArea(blobs: BlobInfo[]): number {
     }
   }
 
-  // Harmonic safeguard: if many parts touch in pairs, step down to the fundamental
-  // single-part peak at ~0.5x the mode when it has clear support.
-  const halfLog = bestLog - Math.LN2;
-  const half = massDensityAt(halfLog);
-  if (half.support >= Math.max(4, minSupport) && half.mass >= bestMass * 0.3) {
-    const nearHalf = sorted.filter(
-      (a) => a >= Math.exp(halfLog) * 0.65 && a <= Math.exp(halfLog) * 1.35,
-    );
-    if (nearHalf.length >= 4) {
-      return median(nearHalf);
-    }
-  }
-
   const modeArea = Math.exp(bestLog);
   const inliers = sorted.filter((a) => a >= modeArea * 0.65 && a <= modeArea * 1.35);
   return inliers.length > 0 ? median(inliers) : modeArea;

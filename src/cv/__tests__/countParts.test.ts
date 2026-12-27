@@ -130,6 +130,51 @@ describe('countPartsFromGray end-to-end pipeline', () => {
     expect(res.count).toBeLessThanOrEqual(31);
   });
 
+  it('never lets two giant merged clumps hijack single-part area A1', () => {
+    const width = 440;
+    const height = 340;
+    const data = new Uint8Array(width * height).fill(50);
+
+    // 24 isolated 14x10 parts (area ~140 each)
+    for (let i = 0; i < 24; i++) {
+      const col = i % 6;
+      const row = Math.floor(i / 6);
+      drawRect(data, width, 30 + col * 62, 30 + row * 42, 14, 10, 225);
+    }
+
+    // 2 huge merged clumps, each 10x single part area (70x20 = 1400px each) -> +20
+    drawRect(data, width, 60, 225, 70, 20, 225);
+    drawRect(data, width, 220, 225, 70, 20, 225);
+
+    const res = countPartsFromGray({ width, height, data }, { mode: 'dark-bg', sensitivity: 0 });
+    expect(res.count).toBeGreaterThanOrEqual(42);
+    expect(res.count).toBeLessThanOrEqual(46);
+  });
+
+  it('stays consistent across perspective size gradient and strong glare tilt', () => {
+    const width = 400;
+    const height = 360;
+    const data = new Uint8Array(width * height);
+
+    // Strong glare at top (145) tapering to dark shadow at bottom (45)
+    for (let y = 0; y < height; y++) {
+      const bg = Math.round(145 - (y / height) * 100);
+      for (let x = 0; x < width; x++) data[y * width + x] = bg;
+    }
+
+    // 4 rows x 5 cols = 20 isolated parts whose size grows from top (12x8) to bottom (16x10)
+    for (let row = 0; row < 4; row++) {
+      const pw = 12 + row;
+      const ph = 8 + Math.floor(row * 0.7);
+      for (let col = 0; col < 5; col++) {
+        drawRect(data, width, 45 + col * 68, 45 + row * 72, pw, ph, 240);
+      }
+    }
+
+    const res = countPartsFromGray({ width, height, data }, { mode: 'dark-bg', sensitivity: 0 });
+    expect(res.count).toBe(20);
+  });
+
   it('returns 0 with a warning on an empty low-contrast frame', () => {
     const width = 200;
     const height = 150;

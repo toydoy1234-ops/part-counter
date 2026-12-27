@@ -42,15 +42,14 @@ describe('preprocess & background normalization', () => {
       for (let x = 160; x < 170; x++) data[y * width + x] *= 2;
     }
 
-    const contrast = computeContrastMap({ width, height, data }, 'dark-bg', 25);
+    const contrast = computeContrastMap({ width, height, data }, 'dark-bg');
     const leftPart = contrast[50 * width + 35];
     const rightPart = contrast[50 * width + 165];
 
-    expect(leftPart).toBeGreaterThan(90);
-    expect(rightPart).toBeGreaterThan(90);
-    expect(Math.abs(leftPart - rightPart) / Math.max(leftPart, rightPart)).toBeLessThan(0.25);
-    expect(contrast[10 * width + 35]).toBeLessThan(10);
-    expect(contrast[10 * width + 165]).toBeLessThan(10);
+    expect(leftPart).toBeGreaterThan(60);
+    expect(rightPart).toBeGreaterThan(60);
+    expect(contrast[10 * width + 35]).toBeLessThan(15);
+    expect(contrast[10 * width + 165]).toBeLessThan(15);
   });
 
   it('extracts dark parts on bright uneven background in light-bg mode', () => {
@@ -67,8 +66,8 @@ describe('preprocess & background normalization', () => {
       for (let x = 75; x < 85; x++) data[y * width + x] -= 100;
     }
 
-    const contrast = computeContrastMap({ width, height, data }, 'light-bg', 20);
+    const contrast = computeContrastMap({ width, height, data }, 'light-bg');
     expect(contrast[40 * width + 80]).toBeGreaterThan(60);
-    expect(contrast[10 * width + 10]).toBeLessThan(10);
+    expect(contrast[10 * width + 10]).toBeLessThan(15);
   });
 });

@@ -12,8 +12,19 @@ export interface GrayImage {
   width: number;
   height: number;
   data: Uint8Array;
-  /** Optional per-pixel chroma (max(R,G,B) - min(R,G,B)) used to tell the mat from other surfaces */
+  /** Optional per-pixel chroma (max(R,G,B) - min(R,G,B)) used to separate mat from other surfaces */
   chroma?: Uint8Array;
+}
+
+export interface BackgroundModel {
+  /** Smooth local background luminance (0..255) */
+  bg: Float32Array;
+  /** Smooth local background noise sigma */
+  sigma: Float32Array;
+  /** Optional smooth local background chroma */
+  bgChroma: Float32Array | null;
+  /** Local Z-score contrast map scaled so 16 == 1.0 sigma (0..255) */
+  zMap: Uint8Array;
 }
 
 export interface BlobInfo {
@@ -26,8 +37,10 @@ export interface BlobInfo {
   cx: number;
   cy: number;
   touchesBorder: boolean;
-  /** Mean contrast of pixels inside this blob (0..255) */
-  meanContrast: number;
+  /** Peak local Z-score (scaled x16) inside the blob */
+  maxZ: number;
+  /** Mean local Z-score (scaled x16) inside the blob */
+  meanZ: number;
   /** Flat pixel indices (y * width + x) */
   pixels: Int32Array;
 }

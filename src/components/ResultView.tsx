@@ -122,7 +122,7 @@ export function ResultView({
             </>
           )}
         </div>
-        {result && <div className="meta">{busy ? '다시 계산 중…' : `${(result.processingMs / 1000).toFixed(2)}초 · v3`}</div>}
+        {result && <div className="meta">{busy ? '다시 계산 중…' : `${(result.processingMs / 1000).toFixed(2)}초 · v4`}</div>}
       </header>
 
       {(error || result?.warning) && <div className="warning">{error ?? result?.warning}</div>}

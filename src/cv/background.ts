@@ -1,171 +1,236 @@
-import type { BackgroundMode, GrayImage } from './types.ts';
+import type { BackgroundMode, BackgroundModel, GrayImage } from './types.ts';
 
-export function defaultRadius(width: number, height: number): number {
-  return Math.max(32, Math.min(72, Math.round(Math.max(width, height) * 0.045)));
-}
+/** Scale factor converting float Z-score (in sigmas) into 8-bit integer map (16 == 1.0 sigma). */
+export const Z_SCALE = 16;
 
 /**
- * Separable Gaussian blur to suppress foam-mat grain and mobile sharpening noise.
- * Uses a light 3x3 kernel ([1, 2, 1] / 4) on lower-resolution video frames so
- * tiny 10px parts don't smear together, and 5x5 ([1, 4, 6, 4, 1] / 16) on large frames.
+ * Light separable 3x3 Gaussian blur ([1, 2, 1] / 4) to suppress single-pixel
+ * camera sensor noise without smearing small adjacent parts together.
  */
-export function gaussianBlurAdaptive(gray: GrayImage): GrayImage {
+export function gaussianBlur3x3(gray: GrayImage): GrayImage {
   const { width, height, data } = gray;
-  const use5x5 = Math.max(width, height) >= 1300;
   const tmp = new Float32Array(width * height);
   const out = new Uint8Array(width * height);
-
-  if (!use5x5) {
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      for (let x = 0; x < width; x++) {
-        const xm1 = x >= 1 ? x - 1 : 0;
-        const xp1 = x + 1 < width ? x + 1 : width - 1;
-        tmp[row + x] = (data[row + xm1] + 2 * data[row + x] + data[row + xp1]) * 0.25;
-      }
-    }
-    for (let y = 0; y < height; y++) {
-      const ym1 = (y >= 1 ? y - 1 : 0) * width;
-      const y0 = y * width;
-      const yp1 = (y + 1 < height ? y + 1 : height - 1) * width;
-      for (let x = 0; x < width; x++) {
-        out[y0 + x] = Math.round((tmp[ym1 + x] + 2 * tmp[y0 + x] + tmp[yp1 + x]) * 0.25);
-      }
-    }
-    return { width, height, data: out, chroma: gray.chroma };
-  }
 
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {
-      const xm2 = x >= 2 ? x - 2 : 0;
-      const xm1 = x >= 1 ? x - 1 : 0;
+      const xm1 = x > 0 ? x - 1 : 0;
       const xp1 = x + 1 < width ? x + 1 : width - 1;
-      const xp2 = x + 2 < width ? x + 2 : width - 1;
-      tmp[row + x] =
-        (data[row + xm2] +
-          4 * data[row + xm1] +
-          6 * data[row + x] +
-          4 * data[row + xp1] +
-          data[row + xp2]) *
-        0.0625;
+      tmp[row + x] = (data[row + xm1] + 2 * data[row + x] + data[row + xp1]) * 0.25;
     }
   }
 
   for (let y = 0; y < height; y++) {
-    const ym2 = (y >= 2 ? y - 2 : 0) * width;
-    const ym1 = (y >= 1 ? y - 1 : 0) * width;
+    const ym1 = (y > 0 ? y - 1 : 0) * width;
     const y0 = y * width;
     const yp1 = (y + 1 < height ? y + 1 : height - 1) * width;
-    const yp2 = (y + 2 < height ? y + 2 : height - 1) * width;
     for (let x = 0; x < width; x++) {
-      out[y0 + x] = Math.round(
-        (tmp[ym2 + x] +
-          4 * tmp[ym1 + x] +
-          6 * tmp[y0 + x] +
-          4 * tmp[yp1 + x] +
-          tmp[yp2 + x]) *
-          0.0625,
-      );
+      out[y0 + x] = Math.round((tmp[ym1 + x] + 2 * tmp[y0 + x] + tmp[yp1 + x]) * 0.25);
     }
   }
 
   return { width, height, data: out, chroma: gray.chroma };
 }
 
-/**
- * Local background mean via 2D integral images in O(W*H) for any radius.
- * When `exclude` is given, masked (foreground) pixels are left out of the mean so
- * dense clusters of parts do not brighten their own background estimate.
- */
-export function estimateBackground(
-  gray: GrayImage,
-  radius: number,
-  exclude?: Uint8Array,
-): Float32Array {
-  const { width, height, data } = gray;
-  const stride = width + 1;
-  const sum = new Float64Array(stride * (height + 1));
-  const cnt = exclude ? new Float64Array(stride * (height + 1)) : null;
-
-  for (let y = 0; y < height; y++) {
-    let rowSum = 0;
-    let rowCnt = 0;
-    const src = y * width;
-    const prev = y * stride;
-    const cur = (y + 1) * stride;
-    for (let x = 0; x < width; x++) {
-      const i = src + x;
-      if (!exclude || exclude[i] === 0) {
-        rowSum += data[i];
-        rowCnt++;
-      }
-      sum[cur + x + 1] = sum[prev + x + 1] + rowSum;
-      if (cnt) cnt[cur + x + 1] = cnt[prev + x + 1] + rowCnt;
-    }
+function histPercentile(hist: Uint32Array, total: number, p: number): number {
+  const target = Math.max(1, Math.floor(total * p));
+  let acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= target) return v;
   }
-
-  const r = Math.max(4, Math.round(radius));
-  const bg = new Float32Array(width * height);
-  for (let y = 0; y < height; y++) {
-    const row0 = Math.max(0, y - r) * stride;
-    const row1 = Math.min(height, y + r + 1) * stride;
-    const dy = Math.min(height, y + r + 1) - Math.max(0, y - r);
-    for (let x = 0; x < width; x++) {
-      const x0 = Math.max(0, x - r);
-      const x1 = Math.min(width, x + r + 1);
-      const s = sum[row1 + x1] - sum[row0 + x1] - sum[row1 + x0] + sum[row0 + x0];
-      let n = dy * (x1 - x0);
-      if (cnt) {
-        n = cnt[row1 + x1] - cnt[row0 + x1] - cnt[row1 + x0] + cnt[row0 + x0];
-      }
-      bg[y * width + x] = n > 0 ? s / n : -1;
-    }
-  }
-
-  // Fill windows that were fully excluded (very dense piles) with the unmasked mean
-  if (exclude) {
-    let fallback: Float32Array | null = null;
-    for (let i = 0; i < bg.length; i++) {
-      if (bg[i] < 0) {
-        fallback ??= estimateBackground(gray, radius);
-        bg[i] = fallback[i];
-      }
-    }
-  }
-  return bg;
+  return 255;
 }
 
 /**
- * Multiplicative (ratio) contrast: parts in shadow and parts in glare get similar
- * scores because both the part and the mat scale with the same illumination.
+ * Spatial outlier suppression on a coarse tile grid: replaces each tile with
+ * the 2nd-lowest (dark-bg) or 2nd-highest (light-bg) value in its 3x3 neighborhood
+ * if a tile was heavily covered by a dense pile of parts, then smooths gently.
  */
-export function contrastFromBackground(
-  gray: GrayImage,
-  bg: Float32Array,
-  mode: BackgroundMode,
-): Uint8Array {
-  const { data } = gray;
-  const out = new Uint8Array(data.length);
-  const darkBg = mode === 'dark-bg';
-  for (let i = 0; i < data.length; i++) {
-    const b = bg[i];
-    const diff = darkBg ? data[i] - b : b - data[i];
-    if (diff <= 0) continue;
-    // Dampen dark-shadow amplification (b + 48) so mat grain in deep shadow
-    // does not get boosted above the foreground threshold.
-    const v = (diff / (b + 48)) * 220;
-    out[i] = v >= 255 ? 255 : Math.round(v);
+function smoothTileGrid(grid: Float32Array, gw: number, gh: number, suppressHigh: boolean): Float32Array {
+  const clean = new Float32Array(gw * gh);
+  const nbrs: number[] = [];
+
+  for (let ty = 0; ty < gh; ty++) {
+    for (let tx = 0; tx < gw; tx++) {
+      nbrs.length = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = Math.max(0, Math.min(gh - 1, ty + dy));
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = Math.max(0, Math.min(gw - 1, tx + dx));
+          nbrs.push(grid[ny * gw + nx]);
+        }
+      }
+      nbrs.sort((a, b) => a - b);
+      // Only clamp true pile outliers: if a tile sits >18 above the 4th-lowest
+      // neighbor (dense pile covering >50% of the tile), pull it back to the
+      // mat level without bleeding sharp shadows into adjacent lit mat.
+      const cur = grid[ty * gw + tx];
+      const ref = suppressHigh ? nbrs[3] : nbrs[5];
+      clean[ty * gw + tx] = suppressHigh
+        ? cur > ref + 18
+          ? ref + 10
+          : cur
+        : cur < ref - 18
+          ? ref - 10
+          : cur;
+    }
+  }
+
+  // Gentle 3x3 average for continuous gradients without tile seams
+  const out = new Float32Array(gw * gh);
+  for (let ty = 0; ty < gh; ty++) {
+    for (let tx = 0; tx < gw; tx++) {
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = Math.max(0, Math.min(gh - 1, ty + dy));
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = Math.max(0, Math.min(gw - 1, tx + dx));
+          sum += clean[ny * gw + nx];
+        }
+      }
+      out[ty * gw + tx] = sum / 9;
+    }
   }
   return out;
 }
 
-/** Single-pass convenience wrapper. */
-export function computeContrastMap(
+function bilinearUpsample(
+  grid: Float32Array,
+  gw: number,
+  gh: number,
+  width: number,
+  height: number,
+): Float32Array {
+  const out = new Float32Array(width * height);
+  const scaleX = gw / width;
+  const scaleY = gh / height;
+
+  for (let y = 0; y < height; y++) {
+    const gy = (y + 0.5) * scaleY - 0.5;
+    const y0 = Math.max(0, Math.min(gh - 1, Math.floor(gy)));
+    const y1 = Math.min(gh - 1, y0 + 1);
+    const fy = Math.max(0, Math.min(1, gy - y0));
+    const r0 = y0 * gw;
+    const r1 = y1 * gw;
+    const dst = y * width;
+
+    for (let x = 0; x < width; x++) {
+      const gx = (x + 0.5) * scaleX - 0.5;
+      const x0 = Math.max(0, Math.min(gw - 1, Math.floor(gx)));
+      const x1 = Math.min(gw - 1, x0 + 1);
+      const fx = Math.max(0, Math.min(1, gx - x0));
+
+      const top = grid[r0 + x0] + (grid[r0 + x1] - grid[r0 + x0]) * fx;
+      const bot = grid[r1 + x0] + (grid[r1 + x1] - grid[r1 + x0]) * fx;
+      out[dst + x] = top + (bot - top) * fy;
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds an angle- and pile-invariant background model using coarse tile percentiles:
+ * - Background luminance B(x,y) from the 30th percentile (dark-bg) or 70th (light-bg),
+ *   so even densely packed piles of parts never pollute the background estimate.
+ * - Background texture noise sigma(x,y) from the background side of each tile's histogram.
+ * - Local Z-score map normalizing glare regions and shadow regions onto one scale.
+ */
+export function buildBackgroundModel(
   gray: GrayImage,
   mode: BackgroundMode,
-  radius?: number,
-): Uint8Array {
-  const r = radius ?? defaultRadius(gray.width, gray.height);
-  return contrastFromBackground(gray, estimateBackground(gray, r), mode);
+): BackgroundModel {
+  const { width, height, data, chroma } = gray;
+  const darkBg = mode === 'dark-bg';
+
+  const tileSize = Math.max(24, Math.min(96, Math.round(Math.max(width, height) / 14)));
+  const gw = Math.max(3, Math.round(width / tileSize));
+  const gh = Math.max(3, Math.round(height / tileSize));
+
+  const bgGrid = new Float32Array(gw * gh);
+  const sigGrid = new Float32Array(gw * gh);
+  const chromaGrid = chroma ? new Float32Array(gw * gh) : null;
+
+  const hist = new Uint32Array(256);
+  const cHist = chroma ? new Uint32Array(256) : null;
+
+  for (let ty = 0; ty < gh; ty++) {
+    const y0 = Math.floor((ty * height) / gh);
+    const y1 = Math.floor(((ty + 1) * height) / gh);
+    for (let tx = 0; tx < gw; tx++) {
+      const x0 = Math.floor((tx * width) / gw);
+      const x1 = Math.floor(((tx + 1) * width) / gw);
+
+      hist.fill(0);
+      if (cHist) cHist.fill(0);
+      let total = 0;
+
+      for (let y = y0; y < y1; y++) {
+        const row = y * width;
+        for (let x = x0; x < x1; x++) {
+          const i = row + x;
+          hist[data[i]]++;
+          if (cHist && chroma) cHist[chroma[i]]++;
+          total++;
+        }
+      }
+
+      const gi = ty * gw + tx;
+      if (darkBg) {
+        // p40 tracks the true mat surface median (avoiding dark foam pits at p20
+        // that exaggerate bright foam bump tops) while staying below bright parts.
+        const p10 = histPercentile(hist, total, 0.10);
+        const p40 = histPercentile(hist, total, 0.40);
+        bgGrid[gi] = p40;
+        sigGrid[gi] = Math.max(10, (p40 - p10) / 1.03);
+      } else {
+        const p60 = histPercentile(hist, total, 0.60);
+        const p90 = histPercentile(hist, total, 0.90);
+        bgGrid[gi] = p60;
+        sigGrid[gi] = Math.max(10, (p90 - p60) / 1.03);
+      }
+
+      if (chromaGrid && cHist) {
+        chromaGrid[gi] = histPercentile(cHist, total, 0.30);
+      }
+    }
+  }
+
+  // Cap tile sigma at 1.6x the median tile sigma so dense piles can NEVER inflate sigma
+  const sigSorted = Array.from(sigGrid).sort((a, b) => a - b);
+  const medSig = sigSorted[sigSorted.length >> 1] || 12;
+  const maxSig = Math.max(18, medSig * 1.6);
+  for (let i = 0; i < sigGrid.length; i++) {
+    if (sigGrid[i] > maxSig) sigGrid[i] = maxSig;
+  }
+
+  const smoothBgGrid = smoothTileGrid(bgGrid, gw, gh, darkBg);
+  // Always suppress HIGH sigma outliers (piles inflate sigma; pure mat has low sigma)
+  const smoothSigGrid = smoothTileGrid(sigGrid, gw, gh, true);
+  // Do NOT min-suppress chroma across neighbors, otherwise neutral mat chroma bleeds
+  // into adjacent colored surfaces (like a wooden desk at the photo border).
+  const bg = bilinearUpsample(smoothBgGrid, gw, gh, width, height);
+  const sigma = bilinearUpsample(smoothSigGrid, gw, gh, width, height);
+  const bgChroma = chromaGrid
+    ? bilinearUpsample(chromaGrid, gw, gh, width, height)
+    : null;
+
+  const zMap = new Uint8Array(width * height);
+  for (let i = 0; i < data.length; i++) {
+    const diff = darkBg ? data[i] - bg[i] : bg[i] - data[i];
+    if (diff <= 0) continue;
+    // Clamp sigma floor at 15 so deep-shadow mat texture bumps (diff ~40-50)
+    // cannot mimic bright metallic parts (diff ~95-180).
+    const s = Math.max(15, sigma[i]);
+    const zScaled = (diff / s) * Z_SCALE;
+    zMap[i] = zScaled >= 255 ? 255 : Math.round(zScaled);
+  }
+
+  return { bg, sigma, bgChroma, zMap };
+}
+
+/** Convenience wrapper returning the scaled Z-score contrast map directly. */
+export function computeContrastMap(gray: GrayImage, mode: BackgroundMode): Uint8Array {
+  return buildBackgroundModel(gray, mode).zMap;
 }

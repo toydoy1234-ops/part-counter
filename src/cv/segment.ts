@@ -1,51 +1,47 @@
+import { Z_SCALE } from './background.ts';
+
 /**
- * Computes an Otsu threshold on the non-trivial positive contrast distribution
- * (values >= floorIgnore) so sparse foreground parts on large textured mats
- * do not pull the threshold into background grain.
+ * Computes an Otsu threshold on the upper tail of the local Z-score map
+ * (ignoring flat background pixels below `floorIgnore`), with a dynamic noise
+ * floor derived from the 85th percentile of the frame.
  */
 export function computeOtsuThreshold(
-  contrast: Uint8Array,
-  minFloor: number = 28,
-  floorIgnore: number = 10,
+  zMap: Uint8Array,
+  minFloor: number = Math.round(3.6 * Z_SCALE), // ~58 (3.6 sigma)
+  floorIgnore: number = Math.round(2.0 * Z_SCALE), // 32 (2.0 sigma)
 ): number {
   const fullHist = new Uint32Array(256);
-  for (let i = 0; i < contrast.length; i++) {
-    fullHist[contrast[i]]++;
+  for (let i = 0; i < zMap.length; i++) {
+    fullHist[zMap[i]]++;
   }
 
-  // Estimate mat-texture noise level from the 80th percentile of all pixels.
-  // Parts occupy a small fraction of the frame (<15%), so p80 is guaranteed to
-  // lie inside the background texture distribution; setting a dynamic floor at
-  // p80 * 2.4 prevents ribbed/grainy mats from crossing the threshold.
-  const target80 = Math.floor(contrast.length * 0.8);
+  // 85th percentile sits comfortably inside the mat-texture tail (parts occupy <15%).
+  // Scale gently (1.55x + 10) and cap dynamicFloor at 76 (~4.75 sigma) so bright
+  // top glare regions where metallic parts clip near 255 still pass cleanly.
+  const target85 = Math.floor(zMap.length * 0.85);
   let acc = 0;
-  let p80 = 0;
+  let p85 = 0;
   for (let v = 0; v < 256; v++) {
     acc += fullHist[v];
-    if (acc >= target80) {
-      p80 = v;
+    if (acc >= target85) {
+      p85 = v;
       break;
     }
   }
-  const dynamicFloor = Math.max(minFloor, Math.min(130, Math.round(p80 * 2.4)));
+  const dynamicFloor = Math.max(minFloor, Math.min(76, Math.round(p85 * 1.55 + 10)));
+  const ignoreBelow = Math.max(floorIgnore, Math.round(p85 * 1.05));
 
   const hist = new Uint32Array(256);
   let total = 0;
-  const ignoreBelow = Math.max(floorIgnore, Math.round(p80 * 1.2));
-
   for (let v = ignoreBelow; v < 256; v++) {
     hist[v] = fullHist[v];
     total += fullHist[v];
   }
 
-  if (total < 16) {
-    return dynamicFloor;
-  }
+  if (total < 16) return dynamicFloor;
 
   let sumAll = 0;
-  for (let v = ignoreBelow; v < 256; v++) {
-    sumAll += v * hist[v];
-  }
+  for (let v = ignoreBelow; v < 256; v++) sumAll += v * hist[v];
 
   let sumB = 0;
   let wB = 0;
@@ -69,81 +65,14 @@ export function computeOtsuThreshold(
     }
   }
 
-  return Math.max(dynamicFloor, Math.min(180, bestT));
-}
-
-/**
- * 3x3 cross-kernel morphological opening (erode then dilate).
- * Removes single-pixel mat grain while preserving thin bolt shafts.
- */
-function morphOpenCross(mask: Uint8Array, width: number, height: number): Uint8Array {
-  const len = width * height;
-  const eroded = new Uint8Array(len);
-
-  for (let y = 1; y < height - 1; y++) {
-    const row = y * width;
-    for (let x = 1; x < width - 1; x++) {
-      const i = row + x;
-      if (
-        mask[i] &&
-        mask[i - 1] &&
-        mask[i + 1] &&
-        mask[i - width] &&
-        mask[i + width]
-      ) {
-        eroded[i] = 1;
-      }
-    }
-  }
-
-  const opened = new Uint8Array(len);
-  for (let y = 1; y < height - 1; y++) {
-    const row = y * width;
-    for (let x = 1; x < width - 1; x++) {
-      const i = row + x;
-      if (
-        eroded[i] ||
-        eroded[i - 1] ||
-        eroded[i + 1] ||
-        eroded[i - width] ||
-        eroded[i + width]
-      ) {
-        opened[i] = 1;
-      }
-    }
-  }
-
-  return opened;
-}
-
-/** Square dilation by `r` pixels (separable max filter). */
-export function dilate(mask: Uint8Array, width: number, height: number, r: number): Uint8Array {
-  const tmp = new Uint8Array(mask.length);
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      if (!mask[row + x]) continue;
-      const x0 = Math.max(0, x - r);
-      const x1 = Math.min(width - 1, x + r);
-      for (let xx = x0; xx <= x1; xx++) tmp[row + xx] = 1;
-    }
-  }
-  const out = new Uint8Array(mask.length);
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      if (!tmp[row + x]) continue;
-      const y0 = Math.max(0, y - r);
-      const y1 = Math.min(height - 1, y + r);
-      for (let yy = y0; yy <= y1; yy++) out[yy * width + x] = 1;
-    }
-  }
-  return out;
+  // Cap high threshold at ~5.75 sigma (92) so extreme specular peaks in dark
+  // shadow cannot pull tHigh above glare-clipped parts in bright regions.
+  return Math.max(dynamicFloor, Math.min(92, bestT));
 }
 
 /**
  * Fills enclosed background holes smaller than `maxHoleArea` (e.g. the bore of an
- * end-on ferrule or nut) so a ring-shaped part is one solid blob. In place.
+ * end-on wire ferrule or hex nut) in place.
  */
 export function fillSmallHoles(
   mask: Uint8Array,
@@ -153,6 +82,7 @@ export function fillSmallHoles(
 ): void {
   const visited = new Uint8Array(mask.length);
   const queue = new Int32Array(mask.length);
+
   for (let start = 0; start < mask.length; start++) {
     if (mask[start] || visited[start]) continue;
     let head = 0;
@@ -160,6 +90,7 @@ export function fillSmallHoles(
     queue[tail++] = start;
     visited[start] = 1;
     let touchesBorder = false;
+
     while (head < tail) {
       const idx = queue[head++];
       const y = (idx / width) | 0;
@@ -170,6 +101,7 @@ export function fillSmallHoles(
       if (y > 0 && !mask[idx - width] && !visited[idx - width]) { visited[idx - width] = 1; queue[tail++] = idx - width; }
       if (y < height - 1 && !mask[idx + width] && !visited[idx + width]) { visited[idx + width] = 1; queue[tail++] = idx + width; }
     }
+
     if (!touchesBorder && tail <= maxHoleArea) {
       for (let i = 0; i < tail; i++) mask[queue[i]] = 1;
     }
@@ -177,24 +109,73 @@ export function fillSmallHoles(
 }
 
 /**
- * Segments contrast map into a cleaned binary foreground mask (0 or 1).
+ * Dual-threshold hysteresis segmentation:
+ * 1. Strong foreground seeds (z >= tHigh) guarantee mat-grain peaks never trigger false blobs.
+ * 2. Region growing into connected pixels (z >= tLow) preserves full part silhouettes
+ *    (thin bolt shafts, shadowed seams, and hollow end-on rims) without destructive erosion.
  */
 export function segmentForeground(
-  contrast: Uint8Array,
+  zMap: Uint8Array,
   width: number,
   height: number,
   sensitivity: number = 0,
 ): { mask: Uint8Array; threshold: number } {
-  const baseT = computeOtsuThreshold(contrast);
-  const threshold = Math.max(12, Math.min(200, Math.round(baseT - sensitivity * 0.8)));
+  const baseHigh = computeOtsuThreshold(zMap);
+  const tHigh = Math.max(38, Math.min(180, Math.round(baseHigh - sensitivity * 1.1)));
+  // Tighter tLow (0.80 * tHigh) prevents puffy background halos around isolated
+  // parts from inflating single-part area A1 relative to touching clusters.
+  const tLow = Math.max(30, Math.round(tHigh * 0.80));
 
-  const raw = new Uint8Array(width * height);
-  for (let i = 0; i < contrast.length; i++) {
-    if (contrast[i] >= threshold) {
-      raw[i] = 1;
+  const len = width * height;
+  const mask = new Uint8Array(len);
+  const queue = new Int32Array(len);
+  let head = 0;
+  let tail = 0;
+
+  // Seed with pixels >= tHigh that have at least 2 strong 8-neighbors
+  // (rejects 1px isolated specks while preserving thin diagonal shafts and standing rims).
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const i = row + x;
+      if (zMap[i] < tHigh) continue;
+      const n =
+        (zMap[i - width - 1] >= tHigh ? 1 : 0) +
+        (zMap[i - width] >= tHigh ? 1 : 0) +
+        (zMap[i - width + 1] >= tHigh ? 1 : 0) +
+        (zMap[i - 1] >= tHigh ? 1 : 0) +
+        (zMap[i + 1] >= tHigh ? 1 : 0) +
+        (zMap[i + width - 1] >= tHigh ? 1 : 0) +
+        (zMap[i + width] >= tHigh ? 1 : 0) +
+        (zMap[i + width + 1] >= tHigh ? 1 : 0);
+      if (n >= 2) {
+        mask[i] = 1;
+        queue[tail++] = i;
+      }
     }
   }
 
-  const mask = morphOpenCross(raw, width, height);
-  return { mask, threshold };
+  // Grow seeds into 8-connected pixels >= tLow
+  while (head < tail) {
+    const idx = queue[head++];
+    const y = (idx / width) | 0;
+    const x = idx - y * width;
+    for (let dy = -1; dy <= 1; dy++) {
+      const ny = y + dy;
+      if (ny < 0 || ny >= height) continue;
+      const nRow = ny * width;
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        if (nx < 0 || nx >= width) continue;
+        const nIdx = nRow + nx;
+        if (mask[nIdx] === 0 && zMap[nIdx] >= tLow) {
+          mask[nIdx] = 1;
+          queue[tail++] = nIdx;
+        }
+      }
+    }
+  }
+
+  return { mask, threshold: tHigh };
 }

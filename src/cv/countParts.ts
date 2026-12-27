@@ -1,19 +1,14 @@
-import {
-  contrastFromBackground,
-  defaultRadius,
-  estimateBackground,
-  gaussianBlurAdaptive,
-} from './background.ts';
+import { buildBackgroundModel, gaussianBlur3x3 } from './background.ts';
 import { extractBlobs } from './components.ts';
 import { rgbaToGrayRoi } from './preprocess.ts';
-import { dilate, fillSmallHoles, segmentForeground } from './segment.ts';
+import { fillSmallHoles, segmentForeground } from './segment.ts';
 import { splitBlobsIntoMarkers } from './splitClusters.ts';
 import type { BlobInfo, CountOptions, CountResult, GrayImage } from './types.ts';
 
 /**
- * Drops blobs sitting on a surface that is clearly not the mat (e.g. a bright
- * wooden desk at the photo edge when counting on a dark mat): their local
- * background differs strongly from the typical background under the parts.
+ * Rejects blobs sitting on a completely different surface outside the mat
+ * (e.g. a bright colored wooden desk at the edge of a dark mat).
+ * Uses the percentile background model so dense piles on the mat are NEVER dropped.
  */
 function filterOffMat(
   blobs: BlobInfo[],
@@ -28,29 +23,30 @@ function filterOffMat(
     const v = blobs.map((b) => at(arr, b)).sort((a, b) => a - b);
     return v[v.length >> 1];
   };
-  const med = medianOf(bg);
-  const medC = bgChroma ? medianOf(bgChroma) : 0;
+  const medBg = medianOf(bg);
+  const medChroma = bgChroma ? medianOf(bgChroma) : 0;
+
   return blobs.filter((b) => {
-    const v = at(bg, b);
-    const lumOk = mode === 'dark-bg' ? v <= med * 1.6 + 25 : v >= med / 1.6 - 25;
-    const chromaOk = !bgChroma || Math.abs(at(bgChroma, b) - medC) <= 35;
+    const lum = at(bg, b);
+    const lumOk = mode === 'dark-bg' ? lum <= medBg * 1.7 + 35 : lum >= medBg / 1.7 - 35;
+    const chromaOk = !bgChroma || Math.abs(at(bgChroma, b) - medChroma) <= 35;
     return lumOk && chromaOk;
   });
 }
 
 /**
- * Drops weak mat-texture blobs whose mean contrast is far below the real parts
- * in the same photo (e.g. faint foam ridges barely crossing the threshold).
+ * Drops faint texture blobs whose peak Z-score is much weaker than real parts.
+ * Uses local Z-score (already normalized for glare vs shadow) so parts in
+ * bright glare are NEVER mistakenly discarded.
  */
-function filterWeakContrast(blobs: BlobInfo[]): BlobInfo[] {
+function filterWeakPeaks(blobs: BlobInfo[]): BlobInfo[] {
   if (blobs.length < 4) return blobs;
-  // Reference contrast from the largest blobs (guaranteed to be real parts, not tiny specks)
   const byArea = [...blobs].sort((a, b) => b.area - a.area);
-  const topN = byArea.slice(0, Math.min(30, Math.max(4, Math.ceil(byArea.length * 0.2))));
-  const topContrasts = topN.map((b) => b.meanContrast).sort((a, b) => a - b);
-  const refContrast = topContrasts[topContrasts.length >> 1];
-  const minContrast = refContrast * 0.52;
-  return blobs.filter((b) => b.meanContrast >= minContrast);
+  const top = byArea.slice(0, Math.min(25, Math.max(4, Math.ceil(blobs.length * 0.25))));
+  const peaks = top.map((b) => b.maxZ).sort((a, b) => a - b);
+  const refPeak = peaks[peaks.length >> 1];
+  const minPeak = refPeak * 0.5;
+  return blobs.filter((b) => b.maxZ >= minPeak);
 }
 
 export function countPartsFromGray(
@@ -59,28 +55,16 @@ export function countPartsFromGray(
 ): CountResult {
   const t0 = performance.now();
   const { width, height } = gray;
-  const smooth = gaussianBlurAdaptive(gray);
-  const radius = defaultRadius(width, height);
 
-  // Pass 1: rough foreground to exclude from the background estimate
-  const bg1 = estimateBackground(smooth, radius);
-  const c1 = contrastFromBackground(smooth, bg1, options.mode);
-  const rough = segmentForeground(c1, width, height, options.sensitivity).mask;
+  const smooth = gaussianBlur3x3(gray);
+  const { bg, bgChroma, zMap } = buildBackgroundModel(smooth, options.mode);
+  const { mask } = segmentForeground(zMap, width, height, options.sensitivity);
+  fillSmallHoles(mask, width, height, Math.max(64, Math.round(width * height * 0.0002)));
 
-  // Pass 2: background from mat pixels only
-  const bgMask = dilate(rough, width, height, 3);
-  const bg2 = estimateBackground(smooth, radius, bgMask);
-  const c2 = contrastFromBackground(smooth, bg2, options.mode);
-  const { mask } = segmentForeground(c2, width, height, options.sensitivity);
-  fillSmallHoles(mask, width, height, Math.max(64, Math.round(width * height * 0.00015)));
-
-  const bgChroma = gray.chroma
-    ? estimateBackground({ width, height, data: gray.chroma }, radius, bgMask)
-    : null;
-  const rawBlobs = extractBlobs(mask, width, height, c2);
-  const matBlobs = filterOffMat(rawBlobs, bg2, bgChroma, width, options.mode);
-  const blobs = filterWeakContrast(matBlobs);
-  const { markers, singlePartArea } = splitBlobsIntoMarkers(blobs, width);
+  const rawBlobs = extractBlobs(mask, width, height, zMap);
+  const matBlobs = filterOffMat(rawBlobs, bg, bgChroma, width, options.mode);
+  const blobs = filterWeakPeaks(matBlobs);
+  const { markers, singlePartArea } = splitBlobsIntoMarkers(blobs, width, height);
   const processingMs = Math.round(performance.now() - t0);
 
   let warning: string | undefined;

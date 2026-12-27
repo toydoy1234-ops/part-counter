@@ -4,17 +4,17 @@ const DX = [-1, 0, 1, -1, 1, -1, 0, 1];
 const DY = [-1, -1, -1, 0, 0, 1, 1, 1];
 
 /**
- * Extracts 8-connected foreground blobs while discarding tiny dust noise
+ * Extracts 8-connected foreground blobs while discarding tiny dust specks
  * and large border-touching background artifacts (e.g. desk edges outside the mat).
  */
 export function extractBlobs(
   mask: Uint8Array,
   width: number,
   height: number,
-  contrast?: Uint8Array,
+  zMap?: Uint8Array,
 ): BlobInfo[] {
   const totalPixels = width * height;
-  const minNoiseArea = Math.max(12, Math.round(totalPixels * 0.000012));
+  const minNoiseArea = Math.max(12, Math.round(totalPixels * 0.000014));
   const maxBorderArea = totalPixels * 0.006;
   const maxBorderSpan = Math.max(width, height) * 0.16;
 
@@ -65,11 +65,8 @@ export function extractBlobs(
     const area = tail;
     if (area < minNoiseArea) continue;
 
-    // Morphological opening zeroes the 1px outer frame, so border-touching
-    // artifacts appear at x<=1, y<=1, x>=width-2, or y>=height-2.
     const touchesBorder =
       minX <= 1 || minY <= 1 || maxX >= width - 2 || maxY >= height - 2;
-
     const spanX = maxX - minX + 1;
     const spanY = maxY - minY + 1;
 
@@ -81,11 +78,16 @@ export function extractBlobs(
     }
 
     const pixels = new Int32Array(area);
-    let contrastSum = 0;
+    let zSum = 0;
+    let maxZ = 0;
     for (let i = 0; i < area; i++) {
       const p = queue[i];
       pixels[i] = p;
-      if (contrast) contrastSum += contrast[p];
+      if (zMap) {
+        const zv = zMap[p];
+        zSum += zv;
+        if (zv > maxZ) maxZ = zv;
+      }
     }
 
     blobs.push({
@@ -98,7 +100,8 @@ export function extractBlobs(
       cx: sumX / area,
       cy: sumY / area,
       touchesBorder,
-      meanContrast: contrast ? contrastSum / area : 255,
+      maxZ: zMap ? maxZ : 255,
+      meanZ: zMap ? zSum / area : 255,
       pixels,
     });
   }

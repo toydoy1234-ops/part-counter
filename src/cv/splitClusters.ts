@@ -8,47 +8,156 @@ function median(sorted: number[]): number {
 }
 
 /**
- * Estimates the pixel area of a single isolated part (A1) using a log-space
- * kernel density mode. In log-space, single parts form a tight primary peak
- * while 2x/3x touching clusters sit at +0.69 / +1.10 and do not bias A1 upward.
- */
-/**
- * Estimates the pixel area of a single isolated part (A1) using an area-weighted
- * log-space kernel density mode. Weighting each blob by its area (capped at the
- * 90th percentile so huge merged piles don't dominate) ensures hundreds of tiny
- * mat-grain noise specks cannot hijack A1 from the real parts.
+ * Estimates the global single-part area (A1) using a pixel-mass-weighted
+ * (linear area) log-space KDE mode with a minimum blob-count support guard.
+ *
+ * Why both rules together are mathematically bulletproof:
+ * 1. Linear area weighting (weight = blob.area) means hundreds of tiny 16px
+ *    mat-grain specks cannot outweigh real 300px+ parts in total pixel mass.
+ * 2. Minimum count support (>= max(3, 8% of blobs) within ±35% of the peak)
+ *    guarantees 2-3 giant merged clumps can NEVER hijack A1 from dozens of
+ *    isolated single parts (even if those clumps hold lots of pixels).
  */
 export function estimateSinglePartArea(blobs: BlobInfo[]): number {
   if (blobs.length === 0) return 0;
   if (blobs.length === 1) return blobs[0].area;
 
-  const sorted = blobs.map((b) => b.area).sort((a, b) => a - b);
+  // Reject weak residual specks whose peak Z-score is well below real parts
+  const byAreaDesc = [...blobs].sort((a, b) => b.area - a.area);
+  const topSample = byAreaDesc.slice(0, Math.min(20, Math.max(3, Math.ceil(blobs.length * 0.2))));
+  const topPeakZ = topSample.map((b) => b.maxZ).sort((a, b) => a - b);
+  const refPeakZ = topPeakZ[topPeakZ.length >> 1];
+  const strong = blobs.filter((b) => b.maxZ >= refPeakZ * 0.55);
+  const valid = strong.length >= 3 ? strong : blobs;
+
+  const sorted = valid.map((b) => b.area).sort((a, b) => a - b);
   const logs = sorted.map((a) => Math.log(a));
-  // Area^1.3 weighting lets real parts decisively beat hundreds of tiny mat-grain
-  // specks without letting a few 2x-3x touching clusters overtake isolated parts.
-  const weights = sorted.map((a) => Math.pow(a, 1.3));
-  const sigma = 0.18;
+  const sigma = 0.17;
   const invTwoSigmaSq = 1 / (2 * sigma * sigma);
+  const minSupport = Math.min(sorted.length, Math.max(3, Math.ceil(sorted.length * 0.08)));
 
-  let bestDensity = -1;
-  let bestLog = logs[0];
-
-  for (let i = 0; i < logs.length; i++) {
-    const x = logs[i];
-    let density = 0;
+  const massDensityAt = (x: number) => {
+    let mass = 0;
+    let support = 0;
     for (let j = 0; j < logs.length; j++) {
       const d = x - logs[j];
-      density += weights[j] * Math.exp(-d * d * invTwoSigmaSq);
+      const k = Math.exp(-d * d * invTwoSigmaSq);
+      mass += sorted[j] * k;
+      if (Math.abs(d) <= 0.35) support++;
     }
-    if (density > bestDensity) {
-      bestDensity = density;
-      bestLog = x;
+    return { mass, support };
+  };
+
+  let bestMass = -1;
+  let bestLog = logs[sorted.length >> 1];
+  let foundSupported = false;
+
+  for (let i = 0; i < logs.length; i++) {
+    const { mass, support } = massDensityAt(logs[i]);
+    if (support >= minSupport) {
+      if (!foundSupported || mass > bestMass) {
+        foundSupported = true;
+        bestMass = mass;
+        bestLog = logs[i];
+      }
+    } else if (!foundSupported && mass > bestMass) {
+      bestMass = mass;
+      bestLog = logs[i];
+    }
+  }
+
+  // Harmonic safeguard: if many parts touch in pairs, check if there is a clear
+  // fundamental single-part peak at ~0.5x the mode with strong blob-count support.
+  const halfLog = bestLog - Math.LN2;
+  const half = massDensityAt(halfLog);
+  if (half.support >= Math.max(4, minSupport) && half.mass >= bestMass * 0.32) {
+    const nearHalf = sorted.filter(
+      (a) => a >= Math.exp(halfLog) * 0.65 && a <= Math.exp(halfLog) * 1.35,
+    );
+    if (nearHalf.length >= 4) {
+      return median(nearHalf);
     }
   }
 
   const modeArea = Math.exp(bestLog);
   const inliers = sorted.filter((a) => a >= modeArea * 0.65 && a <= modeArea * 1.35);
   return inliers.length > 0 ? median(inliers) : modeArea;
+}
+
+/**
+ * Fits a smooth 2D perspective-tilt area plane A1(x, y) = c0 + cx*x + cy*y
+ * across isolated single-part blobs so handheld camera tilt (closer parts at
+ * bottom appearing larger than farther parts at top) does not cause over- or
+ * under-splitting.
+ */
+function fitPerspectiveAreaModel(
+  blobs: BlobInfo[],
+  globalA1: number,
+  imgWidth: number,
+  imgHeight: number,
+): (x: number, y: number) => number {
+  const singles = blobs.filter(
+    (b) => b.area >= globalA1 * 0.68 && b.area <= globalA1 * 1.34,
+  );
+  if (singles.length < 12) {
+    return () => globalA1;
+  }
+
+  // Check spatial spread: only fit perspective plane if singles span >= 22% of frame
+  let minX = imgWidth, maxX = 0, minY = imgHeight, maxY = 0;
+  for (const b of singles) {
+    if (b.cx < minX) minX = b.cx;
+    if (b.cx > maxX) maxX = b.cx;
+    if (b.cy < minY) minY = b.cy;
+    if (b.cy > maxY) maxY = b.cy;
+  }
+  const spanY = (maxY - minY) / imgHeight;
+  const spanX = (maxX - minX) / imgWidth;
+  if (spanY < 0.2 && spanX < 0.2) {
+    return () => globalA1;
+  }
+
+  // Fit 1D slopes independently along normalized centered coordinates u, v in [-0.5, 0.5]
+  // using robust median-of-pairwise-slopes (Theil-Sen) so any remaining 2x outlier can't tilt it.
+  const meanU = singles.reduce((s, b) => s + b.cx / imgWidth, 0) / singles.length;
+  const meanV = singles.reduce((s, b) => s + b.cy / imgHeight, 0) / singles.length;
+
+  const slopeY = spanY >= 0.2 ? theilSenSlope(singles.map((b) => b.cy / imgHeight - meanV), singles.map((b) => b.area)) : 0;
+  const slopeX = spanX >= 0.2 ? theilSenSlope(singles.map((b) => b.cx / imgWidth - meanU), singles.map((b) => b.area)) : 0;
+
+  // Clamp maximum perspective slope to ±55% of A1 across full frame height/width
+  const maxSlope = globalA1 * 0.55;
+  const cx = Math.max(-maxSlope, Math.min(maxSlope, slopeX));
+  const cy = Math.max(-maxSlope, Math.min(maxSlope, slopeY));
+
+  const residuals = singles
+    .map((b) => b.area - (cx * (b.cx / imgWidth - meanU) + cy * (b.cy / imgHeight - meanV)))
+    .sort((a, b) => a - b);
+  const c0 = median(residuals);
+
+  const lo = globalA1 * 0.68;
+  const hi = globalA1 * 1.42;
+  return (x: number, y: number) => {
+    const val = c0 + cx * (x / imgWidth - meanU) + cy * (y / imgHeight - meanV);
+    return Math.max(lo, Math.min(hi, val));
+  };
+}
+
+function theilSenSlope(xs: number[], ys: number[]): number {
+  const n = xs.length;
+  const slopes: number[] = [];
+  // Subsample stride if many points so this stays < 0.5ms
+  const step = Math.max(1, Math.floor(n / 40));
+  for (let i = 0; i < n; i += step) {
+    for (let j = i + step; j < n; j += step) {
+      const dx = xs[j] - xs[i];
+      if (Math.abs(dx) < 0.08) continue;
+      slopes.push((ys[j] - ys[i]) / dx);
+    }
+  }
+  if (slopes.length < 5) return 0;
+  slopes.sort((a, b) => a - b);
+  return median(slopes);
 }
 
 /**
@@ -79,7 +188,6 @@ function placeClusterMarkers(blob: BlobInfo, imgWidth: number, k: number): PartM
     dist[li] = INF;
   }
 
-  // Forward pass (Chamfer 3-4)
   for (let y = 1; y < bh - 1; y++) {
     const row = y * bw;
     for (let x = 1; x < bw - 1; x++) {
@@ -98,7 +206,6 @@ function placeClusterMarkers(blob: BlobInfo, imgWidth: number, k: number): PartM
     }
   }
 
-  // Backward pass
   let maxDist = 0;
   for (let y = bh - 2; y >= 1; y--) {
     const row = y * bw;
@@ -119,7 +226,6 @@ function placeClusterMarkers(blob: BlobInfo, imgWidth: number, k: number): PartM
     }
   }
 
-  // Collect high-interior candidate pixels for seeding
   const minSeedDist = Math.max(3, maxDist * 0.45);
   const candX: number[] = [];
   const candY: number[] = [];
@@ -141,7 +247,6 @@ function placeClusterMarkers(blob: BlobInfo, imgWidth: number, k: number): PartM
   const seedsY = new Float64Array(k);
 
   if (candX.length >= k) {
-    // Seed 0: deepest interior pixel
     let firstIdx = 0;
     for (let i = 1; i < candD.length; i++) {
       if (candD[i] > candD[firstIdx]) firstIdx = i;
@@ -149,7 +254,6 @@ function placeClusterMarkers(blob: BlobInfo, imgWidth: number, k: number): PartM
     seedsX[0] = candX[firstIdx];
     seedsY[0] = candY[firstIdx];
 
-    // Remaining seeds: farthest-point weighted by interior distance
     for (let s = 1; s < k; s++) {
       let bestScore = -1;
       let bestIdx = 0;
@@ -171,7 +275,6 @@ function placeClusterMarkers(blob: BlobInfo, imgWidth: number, k: number): PartM
       seedsY[s] = candY[bestIdx];
     }
   } else {
-    // Fallback: evenly spaced along blob pixels
     for (let s = 0; s < k; s++) {
       const idx = Math.floor(((s + 0.5) / k) * blob.area);
       seedsX[s] = pxCoordsX[idx];
@@ -179,7 +282,6 @@ function placeClusterMarkers(blob: BlobInfo, imgWidth: number, k: number): PartM
     }
   }
 
-  // Refine centers with 8 iterations of k-means over cluster pixels
   const sumX = new Float64Array(k);
   const sumY = new Float64Array(k);
   const cnt = new Int32Array(k);
@@ -224,30 +326,32 @@ function placeClusterMarkers(blob: BlobInfo, imgWidth: number, k: number): PartM
 }
 
 /**
- * Classifies blobs into single parts or touching clusters using auto-calibrated
- * single-part area A1, returning individual marker coordinates.
+ * Classifies blobs into single parts or touching clusters using unweighted
+ * single-part calibration + perspective-tilt area compensation.
  */
 export function splitBlobsIntoMarkers(
   blobs: BlobInfo[],
   imgWidth: number,
+  imgHeight: number = imgWidth,
 ): { markers: PartMarker[]; singlePartArea: number } {
   if (blobs.length === 0) {
     return { markers: [], singlePartArea: 0 };
   }
 
   const singlePartArea = estimateSinglePartArea(blobs);
-  const minValidArea = Math.max(10, singlePartArea * 0.3);
-  const clusterThreshold = singlePartArea * 1.48;
+  const localAreaAt = fitPerspectiveAreaModel(blobs, singlePartArea, imgWidth, imgHeight);
 
   const markers: PartMarker[] = [];
 
   for (const blob of blobs) {
-    if (blob.area < minValidArea) continue;
+    const a0 = localAreaAt(blob.cx, blob.cy);
+    if (blob.area < Math.max(10, a0 * 0.3)) continue;
 
-    if (blob.area < clusterThreshold) {
+    const ratio = blob.area / a0;
+    if (ratio < 1.48) {
       markers.push({ x: blob.cx, y: blob.cy, clusterSize: 1 });
     } else {
-      const k = Math.max(2, Math.round(blob.area / singlePartArea));
+      const k = Math.max(2, Math.round(ratio));
       const subMarkers = placeClusterMarkers(blob, imgWidth, k);
       for (const m of subMarkers) {
         markers.push(m);
@@ -255,7 +359,6 @@ export function splitBlobsIntoMarkers(
     }
   }
 
-  // Sort markers top-to-bottom, left-to-right for readable numbering
   markers.sort((a, b) => {
     const rowDiff = Math.round(a.y / 28) - Math.round(b.y / 28);
     return rowDiff !== 0 ? rowDiff : a.x - b.x;

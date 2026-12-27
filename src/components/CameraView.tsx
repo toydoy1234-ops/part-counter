@@ -62,7 +62,7 @@ export function CameraView({ mode, onModeChange, onCapture }: Props) {
     }
     navigator.mediaDevices
       .getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1920 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
         audio: false,
       })
       .then((s) => {

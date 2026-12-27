@@ -236,10 +236,8 @@ export function splitBlobsIntoMarkers(
   }
 
   const singlePartArea = estimateSinglePartArea(blobs);
-  // Real photos show a clear gap between mat grain (<0.2 x A1) and partial
-  // parts such as a bolt shaft whose head merged into a neighbour (~0.35 x A1).
   const minValidArea = Math.max(10, singlePartArea * 0.3);
-  const clusterThreshold = singlePartArea * 1.5;
+  const clusterThreshold = singlePartArea * 1.48;
 
   const markers: PartMarker[] = [];
 

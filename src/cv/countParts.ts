@@ -2,7 +2,7 @@ import {
   contrastFromBackground,
   defaultRadius,
   estimateBackground,
-  gaussianBlur5x5,
+  gaussianBlurAdaptive,
 } from './background.ts';
 import { extractBlobs } from './components.ts';
 import { rgbaToGrayRoi } from './preprocess.ts';
@@ -59,7 +59,7 @@ export function countPartsFromGray(
 ): CountResult {
   const t0 = performance.now();
   const { width, height } = gray;
-  const smooth = gaussianBlur5x5(gray);
+  const smooth = gaussianBlurAdaptive(gray);
   const radius = defaultRadius(width, height);
 
   // Pass 1: rough foreground to exclude from the background estimate

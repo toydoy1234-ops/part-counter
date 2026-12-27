@@ -5,13 +5,35 @@ export function defaultRadius(width: number, height: number): number {
 }
 
 /**
- * Separable 5x5 Gaussian blur ([1, 4, 6, 4, 1] / 16) to suppress high-frequency
- * foam-mat grain and mobile camera sharpening noise while preserving solid parts.
+ * Separable Gaussian blur to suppress foam-mat grain and mobile sharpening noise.
+ * Uses a light 3x3 kernel ([1, 2, 1] / 4) on lower-resolution video frames so
+ * tiny 10px parts don't smear together, and 5x5 ([1, 4, 6, 4, 1] / 16) on large frames.
  */
-export function gaussianBlur5x5(gray: GrayImage): GrayImage {
+export function gaussianBlurAdaptive(gray: GrayImage): GrayImage {
   const { width, height, data } = gray;
+  const use5x5 = Math.max(width, height) >= 1300;
   const tmp = new Float32Array(width * height);
   const out = new Uint8Array(width * height);
+
+  if (!use5x5) {
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const xm1 = x >= 1 ? x - 1 : 0;
+        const xp1 = x + 1 < width ? x + 1 : width - 1;
+        tmp[row + x] = (data[row + xm1] + 2 * data[row + x] + data[row + xp1]) * 0.25;
+      }
+    }
+    for (let y = 0; y < height; y++) {
+      const ym1 = (y >= 1 ? y - 1 : 0) * width;
+      const y0 = y * width;
+      const yp1 = (y + 1 < height ? y + 1 : height - 1) * width;
+      for (let x = 0; x < width; x++) {
+        out[y0 + x] = Math.round((tmp[ym1 + x] + 2 * tmp[y0 + x] + tmp[yp1 + x]) * 0.25);
+      }
+    }
+    return { width, height, data: out, chroma: gray.chroma };
+  }
 
   for (let y = 0; y < height; y++) {
     const row = y * width;

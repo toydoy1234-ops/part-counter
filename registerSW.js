@@ -1,0 +1,1 @@
+if('serviceWorker' in navigator) {window.addEventListener('load', () => {navigator.serviceWorker.register('/part-counter/sw.js', { scope: '/part-counter/' })})}

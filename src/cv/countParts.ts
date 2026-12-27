@@ -1,4 +1,4 @@
-import { buildBackgroundModel, gaussianBlur3x3 } from './background.ts';
+import { buildBackgroundModel, gaussianBlurAdaptive } from './background.ts';
 import { extractBlobs } from './components.ts';
 import { rgbaToGrayRoi } from './preprocess.ts';
 import { fillSmallHoles, segmentForeground } from './segment.ts';
@@ -35,18 +35,21 @@ function filterOffMat(
 }
 
 /**
- * Drops faint texture blobs whose peak Z-score is much weaker than real parts.
- * Uses local Z-score (already normalized for glare vs shadow) so parts in
- * bright glare are NEVER mistakenly discarded.
+ * Drops faint mat-sparkle blobs whose peak OR mean Z-score is much weaker than
+ * the real metallic parts (referenced from the largest 20 blobs so thousands of
+ * tiny specks can never drag the reference down).
  */
 function filterWeakPeaks(blobs: BlobInfo[]): BlobInfo[] {
   if (blobs.length < 4) return blobs;
   const byArea = [...blobs].sort((a, b) => b.area - a.area);
-  const top = byArea.slice(0, Math.min(25, Math.max(4, Math.ceil(blobs.length * 0.25))));
+  const top = byArea.slice(0, Math.min(20, Math.max(4, Math.ceil(blobs.length * 0.15))));
   const peaks = top.map((b) => b.maxZ).sort((a, b) => a - b);
+  const means = top.map((b) => b.meanZ).sort((a, b) => a - b);
   const refPeak = peaks[peaks.length >> 1];
-  const minPeak = refPeak * 0.5;
-  return blobs.filter((b) => b.maxZ >= minPeak);
+  const refMean = means[means.length >> 1];
+  const minPeak = refPeak * 0.56;
+  const minMean = refMean * 0.62;
+  return blobs.filter((b) => b.maxZ >= minPeak && b.meanZ >= minMean);
 }
 
 export function countPartsFromGray(
@@ -56,7 +59,7 @@ export function countPartsFromGray(
   const t0 = performance.now();
   const { width, height } = gray;
 
-  const smooth = gaussianBlur3x3(gray);
+  const smooth = gaussianBlurAdaptive(gray);
   const { bg, bgChroma, zMap } = buildBackgroundModel(smooth, options.mode);
   const { mask } = segmentForeground(zMap, width, height, options.sensitivity);
   fillSmallHoles(mask, width, height, Math.max(64, Math.round(width * height * 0.0002)));

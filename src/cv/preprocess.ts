@@ -1,6 +1,6 @@
 import type { GrayImage, RoiRect } from './types.ts';
 
-export const DEFAULT_MAX_DIM = 1600;
+export const DEFAULT_MAX_DIM = 1100;
 
 /**
  * Crops an RGBA buffer to an optional normalized ROI, downscales (bilinear) so the

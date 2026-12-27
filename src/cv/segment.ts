@@ -16,8 +16,8 @@ export function computeOtsuThreshold(
   }
 
   // 85th percentile sits comfortably inside the mat-texture tail (parts occupy <15%).
-  // Scale gently (1.55x + 10) and cap dynamicFloor at 76 (~4.75 sigma) so bright
-  // top glare regions where metallic parts clip near 255 still pass cleanly.
+  // Allow dynamicFloor to rise up to 104 (~6.5 sigma) on strongly sparkling/glared mats
+  // so foam-mat pores cannot flood the binary mask, while staying ~58-72 on normal mats.
   const target85 = Math.floor(zMap.length * 0.85);
   let acc = 0;
   let p85 = 0;
@@ -28,8 +28,8 @@ export function computeOtsuThreshold(
       break;
     }
   }
-  const dynamicFloor = Math.max(minFloor, Math.min(76, Math.round(p85 * 1.55 + 10)));
-  const ignoreBelow = Math.max(floorIgnore, Math.round(p85 * 1.05));
+  const dynamicFloor = Math.max(minFloor, Math.min(104, Math.round(p85 * 1.75 + 14)));
+  const ignoreBelow = Math.max(floorIgnore, Math.round(p85 * 1.1));
 
   const hist = new Uint32Array(256);
   let total = 0;
@@ -65,9 +65,10 @@ export function computeOtsuThreshold(
     }
   }
 
-  // Cap high threshold at ~5.75 sigma (92) so extreme specular peaks in dark
-  // shadow cannot pull tHigh above glare-clipped parts in bright regions.
-  return Math.max(dynamicFloor, Math.min(92, bestT));
+  // Cap Otsu above-noise threshold at max(dynamicFloor, 94) so extreme specular peaks
+  // in dark shadow cannot push tHigh above glare-clipped parts, while still respecting
+  // dynamicFloor when the mat itself is heavily sparkling.
+  return Math.max(dynamicFloor, Math.min(94, bestT));
 }
 
 /**

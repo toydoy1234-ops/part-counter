@@ -4,29 +4,68 @@ import type { BackgroundMode, BackgroundModel, GrayImage } from './types.ts';
 export const Z_SCALE = 16;
 
 /**
- * Light separable 3x3 Gaussian blur ([1, 2, 1] / 4) to suppress single-pixel
- * camera sensor noise without smearing small adjacent parts together.
+ * Separable Gaussian blur to suppress foam-mat pores and camera sharpening noise.
+ * Uses 5x5 ([1, 4, 6, 4, 1] / 16) on frames >= 850px so 4-6px foam pores are
+ * cleanly smoothed out, and 3x3 ([1, 2, 1] / 4) on smaller frames.
  */
-export function gaussianBlur3x3(gray: GrayImage): GrayImage {
+export function gaussianBlurAdaptive(gray: GrayImage): GrayImage {
   const { width, height, data } = gray;
+  const use5x5 = Math.max(width, height) >= 850;
   const tmp = new Float32Array(width * height);
   const out = new Uint8Array(width * height);
+
+  if (!use5x5) {
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const xm1 = x > 0 ? x - 1 : 0;
+        const xp1 = x + 1 < width ? x + 1 : width - 1;
+        tmp[row + x] = (data[row + xm1] + 2 * data[row + x] + data[row + xp1]) * 0.25;
+      }
+    }
+    for (let y = 0; y < height; y++) {
+      const ym1 = (y > 0 ? y - 1 : 0) * width;
+      const y0 = y * width;
+      const yp1 = (y + 1 < height ? y + 1 : height - 1) * width;
+      for (let x = 0; x < width; x++) {
+        out[y0 + x] = Math.round((tmp[ym1 + x] + 2 * tmp[y0 + x] + tmp[yp1 + x]) * 0.25);
+      }
+    }
+    return { width, height, data: out, chroma: gray.chroma };
+  }
 
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {
-      const xm1 = x > 0 ? x - 1 : 0;
+      const xm2 = x >= 2 ? x - 2 : 0;
+      const xm1 = x >= 1 ? x - 1 : 0;
       const xp1 = x + 1 < width ? x + 1 : width - 1;
-      tmp[row + x] = (data[row + xm1] + 2 * data[row + x] + data[row + xp1]) * 0.25;
+      const xp2 = x + 2 < width ? x + 2 : width - 1;
+      tmp[row + x] =
+        (data[row + xm2] +
+          4 * data[row + xm1] +
+          6 * data[row + x] +
+          4 * data[row + xp1] +
+          data[row + xp2]) *
+        0.0625;
     }
   }
 
   for (let y = 0; y < height; y++) {
-    const ym1 = (y > 0 ? y - 1 : 0) * width;
+    const ym2 = (y >= 2 ? y - 2 : 0) * width;
+    const ym1 = (y >= 1 ? y - 1 : 0) * width;
     const y0 = y * width;
     const yp1 = (y + 1 < height ? y + 1 : height - 1) * width;
+    const yp2 = (y + 2 < height ? y + 2 : height - 1) * width;
     for (let x = 0; x < width; x++) {
-      out[y0 + x] = Math.round((tmp[ym1 + x] + 2 * tmp[y0 + x] + tmp[yp1 + x]) * 0.25);
+      out[y0 + x] = Math.round(
+        (tmp[ym2 + x] +
+          4 * tmp[ym1 + x] +
+          6 * tmp[y0 + x] +
+          4 * tmp[yp1 + x] +
+          tmp[yp2 + x]) *
+          0.0625,
+      );
     }
   }
 

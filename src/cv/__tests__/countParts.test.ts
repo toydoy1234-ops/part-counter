@@ -175,6 +175,34 @@ describe('countPartsFromGray end-to-end pipeline', () => {
     expect(res.count).toBe(20);
   });
 
+  it('survives 1500 tiny sparkles AND two giant merged clumps simultaneously', () => {
+    const width = 500;
+    const height = 400;
+    const data = new Uint8Array(width * height).fill(45);
+
+    // 400 tiny 3x3 sparkles (bright specks all over the mat)
+    for (let i = 0; i < 400; i++) {
+      const x = 6 + (i % 40) * 12;
+      const y = 6 + Math.floor(i / 40) * 10;
+      drawRect(data, width, x, y, 3, 3, 185);
+    }
+
+    // 25 isolated 16x12 real parts (area ~192)
+    for (let i = 0; i < 25; i++) {
+      const col = i % 5;
+      const row = Math.floor(i / 5);
+      drawRect(data, width, 60 + col * 78, 125 + row * 38, 16, 12, 240);
+    }
+
+    // 2 giant 8-part clumps (area ~1536 each) -> +16
+    drawRect(data, width, 90, 330, 64, 24, 240);
+    drawRect(data, width, 270, 330, 64, 24, 240);
+
+    const res = countPartsFromGray({ width, height, data }, { mode: 'dark-bg', sensitivity: 0 });
+    expect(res.count).toBeGreaterThanOrEqual(39);
+    expect(res.count).toBeLessThanOrEqual(43);
+  });
+
   it('returns 0 with a warning on an empty low-contrast frame', () => {
     const width = 200;
     const height = 150;

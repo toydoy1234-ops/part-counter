@@ -9,32 +9,45 @@ function median(sorted: number[]): number {
 
 /**
  * Estimates the global single-part area (A1) using a pixel-mass-weighted
- * (linear area) log-space KDE mode with a minimum blob-count support guard.
- *
- * Why both rules together are mathematically bulletproof:
- * 1. Linear area weighting (weight = blob.area) means hundreds of tiny 16px
- *    mat-grain specks cannot outweigh real 300px+ parts in total pixel mass.
- * 2. Minimum count support (>= max(3, 8% of blobs) within ±35% of the peak)
- *    guarantees 2-3 giant merged clumps can NEVER hijack A1 from dozens of
- *    isolated single parts (even if those clumps hold lots of pixels).
+ * (linear area) log-space KDE mode with two complementary guards:
+ * 1. Lower area floor derived from the largest 20 blobs (>= 12% of their median)
+ *    so even 2,000 tiny mat-grain specks can NEVER compete for A1.
+ * 2. Fixed minimum blob-count support (>= 4 blobs within ±35% when >= 6 candidates
+ *    exist) — independent of total noise blob count — so 2-3 giant merged clumps
+ *    can NEVER hijack A1 from dozens of isolated parts.
  */
 export function estimateSinglePartArea(blobs: BlobInfo[]): number {
   if (blobs.length === 0) return 0;
   if (blobs.length === 1) return blobs[0].area;
 
-  // Reject weak residual specks whose peak Z-score is well below real parts
+  // Compute reference scale & Z-score strictly from the largest blobs (always real parts)
   const byAreaDesc = [...blobs].sort((a, b) => b.area - a.area);
-  const topSample = byAreaDesc.slice(0, Math.min(20, Math.max(3, Math.ceil(blobs.length * 0.2))));
-  const topPeakZ = topSample.map((b) => b.maxZ).sort((a, b) => a - b);
-  const refPeakZ = topPeakZ[topPeakZ.length >> 1];
-  const strong = blobs.filter((b) => b.maxZ >= refPeakZ * 0.55);
-  const valid = strong.length >= 3 ? strong : blobs;
+  const topSample = byAreaDesc.slice(0, Math.min(20, Math.max(3, blobs.length)));
+  const topAreas = topSample.map((b) => b.area).sort((a, b) => a - b);
+  const topPeaks = topSample.map((b) => b.maxZ).sort((a, b) => a - b);
+  const topMeans = topSample.map((b) => b.meanZ).sort((a, b) => a - b);
+
+  const refTopArea = topAreas[topAreas.length >> 1];
+  const refPeakZ = topPeaks[topPeaks.length >> 1];
+  const refMeanZ = topMeans[topMeans.length >> 1];
+
+  // Disqualify tiny specks (<12% of top-20 median area) and dim mat grain BEFORE KDE
+  const minCandidateArea = Math.max(12, refTopArea * 0.12);
+  const candidates = blobs.filter(
+    (b) =>
+      b.area >= minCandidateArea &&
+      b.maxZ >= refPeakZ * 0.55 &&
+      b.meanZ >= refMeanZ * 0.58,
+  );
+  const valid = candidates.length >= 2 ? candidates : blobs;
 
   const sorted = valid.map((b) => b.area).sort((a, b) => a - b);
   const logs = sorted.map((a) => Math.log(a));
   const sigma = 0.17;
   const invTwoSigmaSq = 1 / (2 * sigma * sigma);
-  const minSupport = Math.min(sorted.length, Math.max(3, Math.ceil(sorted.length * 0.08)));
+  // Fixed count guard: prevents 2-3 giant clumps from winning without ever
+  // letting noise count disqualify the real parts!
+  const minSupport = sorted.length >= 6 ? 4 : 1;
 
   const massDensityAt = (x: number) => {
     let mass = 0;
@@ -66,11 +79,11 @@ export function estimateSinglePartArea(blobs: BlobInfo[]): number {
     }
   }
 
-  // Harmonic safeguard: if many parts touch in pairs, check if there is a clear
-  // fundamental single-part peak at ~0.5x the mode with strong blob-count support.
+  // Harmonic safeguard: if many parts touch in pairs, step down to the fundamental
+  // single-part peak at ~0.5x the mode when it has clear support.
   const halfLog = bestLog - Math.LN2;
   const half = massDensityAt(halfLog);
-  if (half.support >= Math.max(4, minSupport) && half.mass >= bestMass * 0.32) {
+  if (half.support >= Math.max(4, minSupport) && half.mass >= bestMass * 0.3) {
     const nearHalf = sorted.filter(
       (a) => a >= Math.exp(halfLog) * 0.65 && a <= Math.exp(halfLog) * 1.35,
     );

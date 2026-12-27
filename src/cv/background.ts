@@ -349,7 +349,8 @@ export function buildBackgroundModel(
   }
   const sigPool = inlierSigs.length >= 4 ? inlierSigs : Array.from(tileSig);
   sigPool.sort((a, b) => a - b);
-  const matSigma = Math.max(15, sigPool[Math.floor(sigPool.length * 0.65)] || 15);
+  const sigmaFloor = darkBg ? 15 : 9;
+  const matSigma = Math.max(sigmaFloor, sigPool[Math.floor(sigPool.length * 0.65)] || sigmaFloor);
 
   // Build final background grid:
   // - Pure-mat inlier tiles keep their local tileBg (tracking sharp hand/phone shadows on empty mat)
@@ -369,7 +370,7 @@ export function buildBackgroundModel(
     const clampedPred = Math.max(0, Math.min(255, pred));
     if (inlierMask[i]) {
       finalBgGrid[i] = tileBg[i];
-      finalSigGrid[i] = Math.max(15, Math.min(matSigma * 1.35, tileSig[i]));
+      finalSigGrid[i] = Math.max(sigmaFloor, Math.min(matSigma * 1.35, tileSig[i]));
     } else {
       finalBgGrid[i] = clampedPred;
       finalSigGrid[i] = matSigma;
@@ -384,7 +385,13 @@ export function buildBackgroundModel(
 
   const zMap = new Uint8Array(width * height);
   for (let i = 0; i < data.length; i++) {
-    const diff = darkBg ? data[i] - bg[i] : bg[i] - data[i];
+    // In dark-bg mode, parts are strictly brighter than the mat.
+    // In light-bg mode, matte dark parts are darker than the surface, AND shiny
+    // silver parts have both dark sides AND bright specular highlights; capturing
+    // both sides prevents shiny parts on white trays from splitting in two.
+    const diff = darkBg
+      ? data[i] - bg[i]
+      : Math.max(bg[i] - data[i], (data[i] - bg[i]) * 1.15);
     if (diff <= 0) continue;
     const zScaled = (diff / sigma[i]) * Z_SCALE;
     zMap[i] = zScaled >= 255 ? 255 : Math.round(zScaled);
